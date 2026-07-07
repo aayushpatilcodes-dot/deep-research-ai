@@ -18,3 +18,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   `/api/v1/metrics`, and the Celery app instance (`app.workers.celery_app`, no tasks yet). Verified
   live: `uvicorn` boots, `/health` returns 200, `/api/docs` renders, ruff/mypy(strict)/pytest all
   clean.
+- Phase 4: Database — SQLAlchemy models for all 15 tables in `docs/database-schema.md`
+  (`backend/app/models/`), async engine/session factory wired into the DI container, Alembic
+  configured for async (asyncpg) migrations with an autogenerate-friendly setup (naming
+  convention, ruff post-write hooks, pgvector-aware migration template), and the first migration
+  (`initial schema`, includes `CREATE EXTENSION vector` and an HNSW index on `embeddings.embedding`).
+  Verified against a real, disposable Postgres 16 + pgvector instance (not just offline SQL
+  review): `alembic upgrade head` / `downgrade base` / re-`upgrade head` all clean, and a full
+  insert → query → cascade-delete pass through every model via the ORM. That live test caught and
+  fixed a real bug — several parent-side relationships (`User.projects`, `.refresh_tokens`,
+  `.api_keys`) were missing `cascade="all, delete-orphan"` + `passive_deletes=True`, so deleting a
+  user raised a NOT NULL violation instead of cascading. `database/schema.sql` is a generated
+  reference snapshot; `docs/folder-structure.md`'s originally-planned `database/migrations/`
+  mirror was dropped as pure duplication (see `database/README.md`).
