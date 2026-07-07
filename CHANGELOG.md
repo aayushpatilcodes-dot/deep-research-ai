@@ -407,3 +407,67 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   verified individually for this reason; this is a test-execution/infra constraint of a single local
   dev machine, not something `research-flow.spec.ts`/`analytics.spec.ts` need to work around
   themselves.
+- Phase 13: Deployment — completed the `docker-compose.yml`/Dockerfiles/Nginx/Prometheus/Grafana
+  skeleton Phase 2 sketched (deliberately "not yet all buildable" at the time) into something meant
+  to actually work end to end. **No Docker Engine is available in the authoring environment at
+  all** (unlike every prior phase's infra gap — Redis-as-a-Windows-service, no OpenAI/Anthropic
+  credentials — where a real substitute was found; there is no substitute for "does the image
+  build"), so `docker compose up` itself was never run — flagged explicitly, with your sign-off on
+  proceeding this way, rather than silently claimed as verified. Everything else was verified as
+  rigorously as the constraint allows: every YAML/JSON config parses (`docker-compose.yml`,
+  `docker-compose.prod.yml`, `prometheus.yml`, both Grafana provisioning files, the new dashboard
+  JSON), every `${VAR}` referenced across both compose files has a matching `.env.example` entry,
+  and — critically — the backend/worker images' actual dependency-install step
+  (`uv pip install -e .`/`-e ".[local]"`) was reproduced by hand outside Docker against the exact
+  file layout the Dockerfiles construct, which is what caught the two real bugs below.
+  Added: `.dockerignore` (repo root + `frontend/`), a `HEALTHCHECK` for `backend` (`curl
+  /health`) and `worker` (`celery inspect ping`) with `frontend`/`nginx` upgraded to
+  `depends_on: condition: service_healthy` throughout; two new sidecar exporters
+  (`danihodovic/celery-exporter`, `quay.io/prometheuscommunity/postgres-exporter` — image names,
+  ports, and env var formats confirmed against each project's own docs, not guessed) wired into
+  `prometheus.yml`'s scrape config (which already anticipated them, unfulfilled, since Phase 2); a
+  real Grafana dashboard (`docker/grafana/provisioning/dashboards/json/platform-overview.json`) —
+  HTTP request rate/p95 latency/error rate from `prometheus-fastapi-instrumentator`'s own default
+  metric names, Celery task throughput/runtime/queue depth, Postgres connections/transaction rate —
+  replacing a stale comment that (incorrectly, in hindsight) attributed this to Phase 11, which was
+  always the in-app product-analytics page, not infra/ops observability; `docker/nginx/nginx.prod.conf.example`,
+  a complete TLS-ready server block deliberately kept separate from the working default (a fake
+  self-signed cert would be misleading, and a real one needs a real domain + ACME client this repo
+  can't run for you); and `docs/deployment.md`, the Phase 13 deployment guide (quick start,
+  service map, running fully local via the `local-ai` profile, the prod override, enabling HTTPS,
+  common operations, troubleshooting) — with an explicit verification-limitation note up top.
+  Three real bugs, none of which any earlier phase's tooling could have caught (nothing had ever
+  tried to build these images):
+    1. **`alembic.ini`/`alembic/` were never copied into the backend/worker images** — `make
+       migrate` (`docker compose exec backend alembic upgrade head`) would have failed immediately
+       on a fresh checkout with no schema at all. Added both to `docker/backend/Dockerfile` (the
+       migration target); left out of the worker image, which never runs migrations itself.
+    2. **Hatchling's editable install hard-fails without `README.md`** —
+       `backend/pyproject.toml`'s `readme = "../README.md"` resolves relative to
+       `/srv/backend/pyproject.toml`, i.e. `/srv/README.md`, which neither Dockerfile ever copied.
+       Reproduced directly (outside Docker): a bare `uv pip install -e .` against the exact
+       `/srv/backend` layout the Dockerfiles construct fails with `OSError: Readme file does not
+       exist: ../README.md` from deep inside `hatchling.metadata.core`; re-running the identical
+       command with the file present succeeds. Fixed by adding `COPY README.md /srv/README.md` to
+       both Dockerfiles — and, since the new root `.dockerignore`'s blanket `*.md` rule would have
+       excluded it right back out of the build context, an explicit `!README.md` negation.
+    3. **`frontend/public/` doesn't exist in this repo** (no static assets were ever needed —
+       Next.js makes the folder optional) — the `runner` stage's `COPY --from=builder /app/public
+       ./public` would fail outright with a missing-source-path error. Added
+       `frontend/public/.gitkeep` so the directory exists to be copied; confirmed `npm run build`
+       is unaffected.
+  One more real, subtler bug, caught by reasoning through Next.js's build model rather than by a
+  direct repro: `NEXT_PUBLIC_API_BASE_URL`/`NEXT_PUBLIC_WS_BASE_URL` are inlined into the static
+  client bundle at `next build` time, not read from the container's environment at runtime, for
+  the production (`runner`) stage — unlike the `dev` stage's `npm run dev`, which does read them
+  live. `docker/frontend/Dockerfile`'s `builder` stage had no `ARG`/`ENV` declarations for either,
+  so a prod build would have silently baked in the code's hardcoded `localhost:8000` fallbacks
+  regardless of what `.env` said. Fixed by declaring both as build `ARG`s and passing them through
+  `docker-compose.prod.yml`'s new `frontend.build.args` (with prod-appropriate defaults routed
+  through Nginx rather than a direct backend port) — documented explicitly in
+  `docs/deployment.md` § 5, since changing `.env` after the image is already built now has no
+  effect without a rebuild, a real (if well-precedented) footgun worth calling out rather than
+  leaving implicit.
+  Also hardened, not a bug: `docker-compose.prod.yml` now drops `backend`'s host port too (only
+  `nginx` and `minio`'s console stay reachable directly), matching the existing
+  `postgres`/`redis` treatment.
