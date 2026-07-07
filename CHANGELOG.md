@@ -62,3 +62,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   API) — pinned `eslint@^9.39.4`, the newest version the toolchain actually supports; and
   TypeScript 6's deprecation of `baseUrl` — dropped it, since `paths` alone resolves relative to
   `tsconfig.json` in modern TypeScript.
+- Phase 7: AI Agent Framework — `ai/llm/` (`LLMProvider` ABC + OpenAI/Anthropic/Ollama, each over the
+  vendor's native SDK directly rather than LangChain's chat-model abstraction — see
+  `docs/tech-stack.md`), `ai/embeddings/` (`EmbeddingProvider` ABC + BGE/OpenAI), `ai/agents/` (10
+  agents implementing `BaseAgent`; Planner/Writer make real LLM calls and Retriever a real
+  embedding call even at the Phase 7 stub stage, the rest are honest stub passthroughs), and
+  `ai/graph/` (LangGraph `StateGraph` wiring all 10 nodes with the fact-check/review revision-loop
+  conditional edges, factored into standalone, unit-testable `routing.py` predicates). Seeded the
+  `agents` reference table (`backend/app/scripts/seed.py`, `make seed`). `app/core/container.py`'s
+  `llm`/`embeddings` are lazy (`functools.cached_property`, not built at startup) specifically so
+  the lean API image (no `sentence-transformers`/`torch`) never imports them unless something
+  actually touches `container.embeddings` — proved this holds by booting the app with those
+  imports hard-blocked.
+  Had no OpenAI/Anthropic credentials available, so — with explicit sign-off — installed Ollama
+  locally (`llama3.2:1b`) as a genuinely live, free LLM provider, and verified the BGE embedding
+  provider live too (real `sentence-transformers` model, no credentials needed). Ran the actual
+  exit criterion by hand: `build_research_graph()` with real (not fake) Ollama + BGE providers,
+  executing start-to-finish through all 10 nodes — real plan and draft-report text back from
+  Ollama, a real 384-dim embedding from BGE. 28 tests pass (unit tests with fakes for fast/offline
+  coverage, plus the live Ollama/BGE tests), ruff/mypy(strict) clean.
+  Two real bugs caught along the way:
+    1. A circular import: `ai.agents.base` imports `ai.graph.state`, which — because Python always
+       runs a package's `__init__.py` before reaching any of its submodules — pulled in
+       `ai/graph/__init__.py`, which re-exported `build_research_graph` from `ai.graph.build`, which
+       imports `ai.agents` (still mid-import). Fixed by keeping `ai/graph/__init__.py` limited to
+       the dependency-free `state` module and requiring `build_research_graph` to be imported
+       directly from `ai.graph.build`.
+    2. `ResearchState.revision_count` has no graph-level default (it mirrors
+       `research_sessions.revision_count`'s DB default, set by whoever constructs the initial
+       state) — an early test omitted it and got a `KeyError`, which was actually the test being
+       unrealistic rather than a product bug, but worth documenting explicitly in `state.py`.
+  Also corrected a real gap in the Phase 1 architecture diagram: it never actually wired the
+  Summarizer agent into the graph at all. It now sits between Retriever and Fact Checker.
