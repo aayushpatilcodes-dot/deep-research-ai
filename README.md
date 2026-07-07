@@ -22,7 +22,7 @@
 
 | Workspace (live agent progress) | Analytics dashboard |
 |---|---|
-| ![Workspace](assets/screenshots/01-workspace.png) | ![Analytics](assets/screenshots/03-analytics.png) |
+| ![Workspace](assets/screenshots/01-workspace.png) | ![Analytics overview](assets/screenshots/03-analytics.png)<br>![Analytics token usage](assets/screenshots/03-analytics-usage.png) |
 
 | Finished, cited report | Knowledge Base |
 |---|---|
