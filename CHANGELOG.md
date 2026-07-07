@@ -148,3 +148,52 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
        other tests' own persisted rows (this phase's pipeline test) are normal parts of a real
        database. Rewrote them to scope by this-test's-own ids/before-after counts instead of
        asserting global table emptiness.
+- Phase 9: Vector Database — a real knowledge-base search pipeline, replacing the Retriever agent's
+  Phase 7/8 stub (embedded the query, always returned empty context). `ai/chunking.py` (a small,
+  dependency-free paragraph-aware splitter with overlap — not LangChain's splitters, which
+  `docs/tech-stack.md` scopes to Phase 10's format-aware document loaders), `ai/vectorstore/`
+  (`VectorStore` ABC + `RetrievedChunk`, mirroring `ai/tools/base.py`'s pattern: ai/ defines the
+  interface and a `NullVectorStore` default, the backend constructs and injects the real
+  implementation). `RetrieverAgent` now does a real similarity search and `ResearchState.retrieved_context`
+  is `Annotated[..., operator.add]` like `research_findings` (the fact-checker revision loop
+  re-enters Retriever too); `SummarizerAgent` now folds knowledge-base excerpts into its prompt
+  alongside web/Arxiv/Wikipedia findings, so retrieval actually influences the final report instead
+  of being wired up and ignored.
+  Backend: `app/repositories/embedding.py` (the real `<=>` cosine-distance query via pgvector,
+  project-scoped through a join on `documents`), `app/services/knowledge_base_service.py`
+  (`ingest_text`/`search` — document *upload*, multipart files, PDF/DOCX parsing, and MinIO storage
+  are Phase 10; `ingest_text` takes already-extracted plain text directly, which is exactly what
+  Phase 10's loaders will hand it once they exist), `app/services/pg_vector_store.py` (the adapter
+  binding `EmbeddingRepository` to `ai.vectorstore.base.VectorStore` for the graph, constructed
+  fresh per pipeline run in `app/workers/tasks.py` — not a `Container` singleton, matching
+  `AuthService`'s reasoning), and `GET /knowledge-base/search` (real REST endpoint; no ingestion
+  endpoint yet, deliberately — see the service's docstring).
+  No new migration needed — Phase 4 already created the `embeddings` table with pgvector's HNSW
+  index. Verified live against a real Postgres+pgvector instance and the real default embedding
+  model (BGE-large, 1024-dim — not the smaller/faster variant used elsewhere for speed, see the bug
+  below): ingested three semantically distinct texts into a project, queried for a related topic,
+  and confirmed pgvector actually ranks by relevance (the most on-topic chunk came back first,
+  scores strictly descending) with correct project scoping (a same-topic chunk in a different
+  project never appears) and correct 404-on-someone-else's-project behavior. Separately, extended
+  `test_research_pipeline.py` (Phase 8) to index a real document before running the pipeline and
+  confirmed the Retriever agent's real pgvector search — not just a stub — finds it inside an
+  actual end-to-end run. 52 passed, 1 skipped across backend+ai/+integration run together;
+  ruff/mypy(strict) clean.
+  One real bug caught by that same pipeline test, immediately after wiring `PgVectorStore` in:
+  `app/models/embedding.py`'s `embeddings.embedding` column is a **fixed** `vector(1024)` (BGE-large's
+  native dimension, set at migration time) — it does not adapt to whatever `Settings.embedding_dimension`
+  happens to be configured to at runtime. The test's worker had been reusing a smaller/faster BGE
+  variant (384-dim) for speed the way Phase 7/8's tests do; the Retriever agent's first real query
+  against the real 1024-dim column failed immediately with pgvector's own dimension-mismatch error
+  — regardless of whether any rows were indexed, since the check happens on the query parameter's
+  type, not the result set. Fixed by switching that test to the real default (bge-large,
+  1024-dim); documented the underlying constraint (one embedding dimension per deployment, fixed by
+  migration, not by `EMBEDDING_PROVIDER`) in `docs/architecture.md` § 7 for whoever configures a
+  different provider later.
+  Also flagged, not fixed (out of Phase 9's scope): `GET /knowledge-base/search` needs
+  `container.embeddings` synchronously from the API process, which — with the default
+  `EMBEDDING_PROVIDER=bge` — means the API image now needs `sentence-transformers`/`torch` too,
+  contradicting `docker/backend/Dockerfile`'s "deliberately lean, no local-model deps" design from
+  Phase 7. Noted in `app/api/deps.py`'s `get_knowledge_base_service` for Phase 13 (Deployment) to
+  resolve — not a problem in this project's Docker-less dev/verification setup, since every process
+  shares one Python environment with every dependency installed.
