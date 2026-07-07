@@ -197,3 +197,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   Phase 7. Noted in `app/api/deps.py`'s `get_knowledge_base_service` for Phase 13 (Deployment) to
   resolve — not a problem in this project's Docker-less dev/verification setup, since every process
   shares one Python environment with every dependency installed.
+- Phase 10: Knowledge Base — every document source type uploads/imports, processes to `indexed`,
+  and appears searchable in a real UI, replacing Phase 9's `ingest_text`-only, no-upload-endpoint
+  state. `ai/loaders/` (`BaseLoader` ABC + `PdfLoader`/`DocxLoader`/`TextLoader`/`MarkdownLoader`/
+  `CsvLoader`/`UrlLoader`/`YoutubeLoader`, mirroring `ai/tools/`'s registry pattern): pypdf,
+  python-docx, markdown-it-py rendered to HTML then stripped with BeautifulSoup (added as a new
+  dependency — hand-rolled regex HTML parsing, the pattern `ai/tools/wikipedia_search.py` used for a
+  single known tag, doesn't generalize to arbitrary pages), `youtube-transcript-api`, and BeautifulSoup
+  again for web pages. `app/core/object_storage.py` (a boto3 S3 client against MinIO, wrapped in
+  `asyncio.to_thread`; a `Container` `cached_property` — an S3 client has no per-request state to
+  isolate, unlike Phase 9's `VectorStore`). `KnowledgeBaseService` split into
+  `upload_document`/`import_url` (router persists bytes/URL + a `pending` `Document` row
+  synchronously) and `process_document` (a new `knowledge_base.process_document` Celery task fetches
+  the content back, runs the matching loader, chunks, embeds, indexes — reusing Phase 9's
+  `_chunk_and_index` unchanged). New endpoints: `POST /documents/upload`, `POST /documents/import-url`,
+  `GET /documents/{id}`, `DELETE /documents/{id}`, `GET /projects/{id}/documents` (chunk counts per
+  document, for the UI). Real frontend: `app/(dashboard)/knowledge-base/page.tsx` — project
+  switcher/creation, upload + import-URL, a live document grid (polling while anything is
+  pending/processing), and real semantic search — plus the `apiClient.upload()` multipart method and
+  `use-projects`/`use-knowledge-base` TanStack Query hooks it's built on.
+  MinIO has no Windows Service dependency (unlike Memurai, which failed to install in Phase 8) — its
+  server ships as a single portable binary, run directly (`minio.exe server ./data`) for genuinely
+  live object-storage verification. A portable, no-install Redis-for-Windows build (from
+  `redis-windows/redis-windows`'s non-service release) was available too, so — unlike every earlier
+  phase — this one got a **real** Redis broker and a **real** Celery worker process, not fakeredis or
+  direct task-function calls: `POST /documents/upload` really enqueues onto a real queue, a real
+  `celery worker` process really dequeues and runs it. Verified live end-to-end twice: (1) a backend
+  integration test drove all 7 source types (a hand-built minimal PDF, a generated DOCX, plain text,
+  CSV, Markdown, `https://example.com`, and a real YouTube video) through upload/import →
+  `indexed` → a `/knowledge-base/search` hit ranking the right chunk first → delete → `404`; (2) a
+  Playwright test drove the identical flow through the real browser UI against the real worker.
+  ruff/mypy(strict) clean; 69 passed/2 skipped (backend+ai/+integration), 8 vitest unit tests, 2
+  Playwright e2e specs, clean `next build`.
+  Two real bugs, both found only because this phase finally had a real, persistent, multi-task
+  worker process to test against (every earlier phase's verification used a fresh container/engine
+  per test, which structurally could never trigger either):
+    1. **Cross-event-loop connection reuse crash** — `app/workers/tasks.py`'s module-global
+       `_container` (and its DB connection pool) is reused across every task a worker process ever
+       runs, but each task's `asyncio.run(...)` creates and tears down its *own* event loop. A pooled
+       asyncpg connection is bound to the loop that created it; the second task handed to a
+       long-running worker got a connection from the first task's already-closed loop and crashed
+       with `AttributeError: 'NoneType' object has no attribute 'send'` deep in asyncpg — this affects
+       `research.run_pipeline` identically, not just the new document-processing task, and would hit
+       any real production worker after its second task, guaranteed. Fixed by disposing
+       `container.db_engine` in a `finally` block at the end of every task
+       (`app/workers/tasks.py::_dispose_engine`), forcing a fresh connection (bound to whichever loop
+       is live) on each new task. Confirmed fixed by running the same browser flow three times in a
+       row against one worker process without a restart.
+    2. **MinIO upload/download bucket mismatch** — an early version of the live document test
+       configured the "worker" container's `minio_bucket_documents` independently of the real API
+       process's container (which actually performs the upload); the two disagreed on bucket name,
+       so the processing task's download 404'd (`NoSuchKey`) even though the upload had genuinely
+       succeeded. Fixed by deriving the test's bucket name from the real API container's settings
+       instead of hardcoding a second one.
+  Also directly observed (not a bug, a confirmation of Phase 9's flagged item): the first
+  `container.embeddings`-touching request in a freshly-started API process pays a one-time BGE
+  model load (HuggingFace Hub checks + weight loading) before it can respond — a real, measured
+  multi-second delay from the browser's perspective on the Knowledge Base page's very first
+  interaction, not just a theoretical Phase 13 concern.
