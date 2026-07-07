@@ -94,3 +94,57 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
        unrealistic rather than a product bug, but worth documenting explicitly in `state.py`.
   Also corrected a real gap in the Phase 1 architecture diagram: it never actually wired the
   Summarizer agent into the graph at all. It now sits between Retriever and Fact Checker.
+- Phase 8: Research Pipeline — real agents and real end-to-end execution, replacing Phase 7's stub
+  passthroughs. `ai/tools/` (`BaseTool` ABC + DuckDuckGo/`ddgs`, Arxiv, Wikipedia — Wikipedia's REST
+  API requires a descriptive `User-Agent` or it 403s), `ResearchState.research_findings` upgraded
+  from `list[str]` to structured `ResearchFinding` dicts so the Citation agent can build real
+  citations from source metadata instead of parsing prose. All 10 agents now do real work: Research
+  fans out across every tool concurrently, Summarizer/FactChecker/Writer/Reviewer/Evaluation make
+  real LLM calls, Citation is deterministic (no LLM) over `research_findings`. Built the REST
+  surface the pipeline needs: `app/schemas|repositories|services` for `Project`/`ResearchSession`,
+  `app/api/v1/projects.py` + `sessions.py` (`POST /projects/{id}/sessions` creates the session and
+  enqueues `research.run_pipeline` by task name — the API process never imports `ai/graph`, keeping
+  its import graph independent of the worker's). `app/workers/tasks.py` wraps
+  `build_research_graph()` in a Celery task: streams `graph.astream(..., stream_mode="updates")`,
+  persists an `AgentRun` + `Message` row per step and the final `Report`/`Citation` rows, and
+  publishes each step over Redis pub/sub (`app/core/pubsub.py`) for `app/api/ws.py`
+  (`/ws/sessions/{id}?token=`) to relay to the browser.
+  No Redis available in this sandbox (Memurai's Windows Service installer fails here with an
+  access-denied error, unlike Ollama which installs as a plain per-user process) — verified pub/sub
+  live anyway via a shared in-process `fakeredis` server (confirmed `fakeredis.TcpFakeServer`,
+  the real-socket mode, does *not* relay pub/sub across separate client connections; the in-process
+  `FakeServer` shared between `FakeRedis(server=...)` instances does). Ran the actual exit
+  criterion end-to-end against a real Postgres+pgvector instance and a real local Ollama
+  (`llama3.2:1b`) + BGE (`bge-small-en-v1.5`) — register → login → create project → create session
+  via the real REST endpoint → run the real worker task directly (bypassing only
+  `celery_app.send_task`'s broker hop, since there's no broker here) → observed every pub/sub event
+  in order → confirmed a persisted `Report` + `Citation` rows and one `AgentRun`/`Message` per graph
+  step. Permanent regression test: `backend/tests/integration/test_research_pipeline.py`
+  (opt-in, same gating as the other integration tests). 42 passed, 1 skipped across
+  backend+ai/+integration run together; ruff/mypy(strict) clean.
+  Real bugs caught by insisting on running the actual pipeline to completion, not just unit-testing
+  routing predicates in isolation:
+    1. **Infinite loop**: nothing ever incremented `revision_count`, so `routing.py`'s
+       `revision_count < max_revision_loops` cap check was permanently true — an LLM that never
+       says VERIFIED/APPROVED made both revision loops (fact_checker→research, reviewer→writer) run
+       forever. Fixed by having `FactCheckerAgent`/`ReviewerAgent` bump `revision_count` themselves
+       whenever their own verdict fails; `routing.py` only ever reads the cap. Added
+       `test_revision_loops_terminate_at_the_cap_instead_of_looping_forever` as a permanent
+       `asyncio.wait_for(..., timeout=10)`-guarded regression test.
+    2. **Runaway local-model generation**: five of six LLM-calling agents (all but Writer) never
+       set `max_tokens`, so nothing capped generation length. Against a real local Ollama model this
+       wasn't hypothetical — one live pipeline run took over 30 minutes on a single fact-checker
+       call before being killed, versus ~3-4 minutes once every agent got a sensible cap
+       (planner 300, summarizer 600, fact-checker 150, reviewer 500, evaluation 20 tokens).
+    3. **Cross-event-loop connection leak in tests**: Starlette's `TestClient` spins up its own
+       background event loop per `with TestClient(app)` block, independent of pytest-asyncio's own
+       loop scope; the shared `app.state.container.db_engine` (built once at import) leaked pooled
+       asyncpg connections across those independently-scoped loops, crashing unrelated tests' own
+       teardown at an arbitrary later point whenever Python's GC reaped the stale connection.
+       Fixed by disposing the engine in `app/main.py`'s lifespan shutdown — good production hygiene
+       (graceful connection teardown on SIGTERM) that also happens to fix the test isolation issue.
+    4. Two Phase 4 integration-test assertions (`test_models_db.py`) assumed tables they didn't own
+       started empty — true when written, false as soon as the `agents` seed table (Phase 7) and
+       other tests' own persisted rows (this phase's pipeline test) are normal parts of a real
+       database. Rewrote them to scope by this-test's-own ids/before-after counts instead of
+       asserting global table emptiness.
