@@ -255,3 +255,83 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   model load (HuggingFace Hub checks + weight loading) before it can respond — a real, measured
   multi-second delay from the browser's perspective on the Knowledge Base page's very first
   interaction, not just a theoretical Phase 13 concern.
+- Phase 11: Analytics — real (non-mock) session throughput, quality-gate outcomes, and per-agent
+  token usage, replacing Phase 6's placeholder page. `ai/llm/base.py`'s `LLMResponse` (`content`,
+  `prompt_tokens`, `completion_tokens`, `model`) replaces the bare `str` all three providers
+  (`OpenAIProvider`/`AnthropicProvider`/`OllamaProvider`) used to return, each now extracting real
+  per-call usage from the vendor's own response (`response.usage.prompt_tokens`/`completion_tokens`
+  for OpenAI, `.input_tokens`/`.output_tokens` for Anthropic, `prompt_eval_count`/`eval_count` for
+  Ollama) instead of estimating from text length. All six LLM-calling agents
+  (planner/summarizer/fact_checker/writer/reviewer/evaluation) now read `response.content` and
+  spread the usage onto their returned state dict (`BaseAgent._llm_usage`); `ai/graph/state.py`
+  gained plain `prompt_tokens`/`completion_tokens`/`llm_model` fields so `app/workers/tasks.py`
+  persists them straight into the existing `AgentRun.output_state` JSONB column — no new migration.
+  `AnalyticsEventRepository` (`app/repositories/analytics_event.py`) now records 8 lifecycle events
+  (`user.registered`, `project.created`, `session.created`/`.completed`/`.failed`,
+  `document.uploaded`/`imported`/`indexed`/`failed`) into the `analytics_events` table Phase 4
+  already created. `AnalyticsService` (`app/services/analytics_service.py`) computes
+  `sessions_run`/`avg_completion_seconds`/`success_rate`/`sessions_over_time` directly from
+  `research_sessions`, and a fact_checker/reviewer quality-gate **rejection rate** from
+  `AgentRun.output_state`'s persisted verdict fields — reinterpreted from the original "agent
+  failure rate" wireframe language (`docs/ui-wireframes.md` § 9) because Phase 8 never persists a
+  per-node crash (a whole session just gets marked `failed`), so a literal crash-rate-by-agent chart
+  isn't derivable from what's actually recorded; a quality-gate rejection rate is the closest real,
+  honest signal. Three endpoints: `GET /analytics/overview|usage|activity` (`app/api/v1/analytics.py`).
+  Real frontend: `app/(dashboard)/analytics/page.tsx` — KPI cards, a sessions-over-time line chart
+  and a rejection-rate-by-agent bar chart (`recharts`, added as a new dependency — shadcn/ui's own
+  chart components are built on it and no charting library existed yet), a token-usage-by-agent
+  table, and a recent-activity feed — plus `hooks/use-analytics.ts`'s three TanStack Query hooks.
+  Verified live end-to-end against a real Postgres+pgvector instance, real local Ollama
+  (`llama3.2:1b`) + BGE (`bge-large-en-v1.5`), a real Redis broker, and a real persistent Celery
+  worker (not fakeredis/direct task calls, for the first time for this particular task — see the
+  bugs below): a permanent `backend/tests/integration/test_analytics.py` runs one full pipeline
+  session through the real HTTP API and asserts the overview/usage/activity endpoints reflect that
+  exact run; a permanent `frontend/tests/e2e/analytics.spec.ts` registers via the real browser, then
+  — since there's no Workspace UI yet to start a session from the browser itself (Phase 8 only
+  shipped the API/WebSocket half; `app/(dashboard)/workspace` is still Phase 6's placeholder) —
+  drives one real session through the same REST endpoints a future Workspace page would call, polls
+  it to completion (a real 6-agent run against a local CPU Ollama model takes ~4 minutes), and
+  confirms the Analytics Dashboard renders that exact run's real numbers in a real headless-Chromium
+  session. 70 passed/2 skipped (backend+ai/+integration, including two full live pipeline runs),
+  8 vitest unit tests, 3 Playwright e2e specs, clean `next build`, ruff/mypy(strict) clean on both
+  `backend/` and `ai/`.
+  One real bug caught purely by live testing, not code review — mypy reported zero errors because
+  `assert isinstance(reply, str)` in `ai/tests/test_live_ollama.py` had narrowed the checker's view
+  of `reply` to `str` for every line after it, even though `reply` was actually the new
+  `LLMResponse` and `reply.strip()` would have crashed at runtime the moment the test actually ran.
+  A second, systemic bug, found the same way Phase 10's live-DB-session-test caught the DB-engine
+  bug: `UUIDPrimaryKeyMixin`'s `default=uuid.uuid4` is a SQLAlchemy **column** default, only
+  evaluated at flush time — a freshly constructed model's `.id` reads back as `None` before that.
+  Four services (`AuthService.register`, `ProjectService.create_project`,
+  `ResearchSessionService.create_session`, `KnowledgeBaseService.upload_document`/`import_url`) were
+  each reading `model.id` to build their own analytics-event payload/`user_id`/`session_id` in the
+  same breath as constructing the model — caught live when `test_analytics.py` got back only 3 of 4
+  expected event types, then confirmed directly against Postgres: a `user_id: None` row and a
+  literal `payload: {"project_id": "None"}` (the *string* `"None"`, from `str(None)`). Fixed in all
+  four places by generating the UUID in Python first and passing `id=<uuid>` into the constructor,
+  so the same local variable is valid for both the INSERT and the analytics event.
+  A third bug — the most significant one this phase, and specific to standing up a real, persistent
+  Celery worker and running more than one real pipeline session through it, which no earlier phase's
+  verification had ever done — turned out to be the same root cause hitting three different
+  `Container` attributes in turn. Phase 10 had already fixed it once for `container.db_engine`
+  (a pooled asyncpg connection bound to the event loop that created it, crashing the *next* task's
+  new loop). Getting a real Redis broker and a real Celery worker running for this phase's own
+  Playwright verification exposed the identical defect in `container.redis` — `publish_event` is
+  only ever called from `_run_pipeline_async`, which no earlier phase's real-Redis worker test
+  (Phase 10's was `process_document_task`, which never calls it) had exercised twice in one process
+  — crashing the second of two real pipeline runs with `RuntimeError: Event loop is closed` deep in
+  redis-py. Fixing that and re-running the same two-runs-in-one-worker scenario immediately surfaced
+  a *third* instance: `container.llm` wraps each vendor SDK's own async, httpx-based client, equally
+  cached for the worker's lifetime, and crashed the same way mid-`planner`-node in httpcore instead
+  of redis-py. All three are now released at the end of every task
+  (`app/workers/tasks.py::_release_event_loop_bound_connections`, renamed from `_dispose_engine`):
+  `db_engine.dispose()` and `redis.aclose()` as before (both types tolerate being reused afterward —
+  they lazily reconnect on the next loop), plus dropping the `llm` `cached_property` outright (an SDK
+  client has no such reconnect, but rebuilding one is free — the real connection opens lazily on
+  first request regardless). `container.embeddings` is deliberately left alone: the default local
+  BGE provider runs inference via `asyncio.to_thread` around a synchronous, in-process model with no
+  persistent async client to go stale, and resetting it the same way would force a multi-second model
+  reload on every task, including every document-processing task's hot path, for zero benefit.
+  Confirmed fixed by running two real pipeline sessions back to back against one worker process —
+  once directly (a throwaway smoke-test session), then again via the real `analytics.spec.ts` run —
+  without restarting the worker in between.
