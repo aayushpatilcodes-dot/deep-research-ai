@@ -46,3 +46,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
        (passlib is effectively unmaintained) — switched to calling `bcrypt` directly.
     2. The global RFC 7807 exception handler (`app/middlewares/error_handlers.py`, Phase 3) dropped
        `HTTPException.headers`, silently discarding `WWW-Authenticate` on 401s.
+- Phase 6: Frontend — Next.js App Router shell: landing page, `(auth)` login/register (real
+  backend calls, chained register→login), `(dashboard)` shell (sidebar/topbar/`AuthGuard`) with a
+  real dashboard home (`GET /users/me`) and honest placeholder pages for Workspace/Knowledge
+  Base/Reports/Analytics pending their phases, a working Settings/Appearance page, dark-mode-first
+  theming (Tailwind v4 CSS tokens, `next-themes`), a hand-written shadcn-style component set, a
+  TanStack Query provider, and an `apiClient` with automatic refresh-token rotation on 401 (shared
+  in-flight promise so concurrent 401s don't each trigger their own refresh). Verified beyond
+  `npm run build`: a real headless-Chromium (Playwright) session against the actual dev server and
+  a live backend+Postgres drove register → dashboard (real user data) → logout → blocked direct
+  dashboard access → re-login, now a permanent `tests/e2e/auth-flow.spec.ts`; 8 `vitest` unit tests
+  cover token storage and the refresh/retry logic; both light and dark themes checked visually.
+  Two real, current-at-the-time tooling incompatibilities fixed along the way: `eslint@10` broke
+  `eslint-plugin-react` (bundled in `eslint-config-next`, not yet updated for ESLint 10's rule-context
+  API) — pinned `eslint@^9.39.4`, the newest version the toolchain actually supports; and
+  TypeScript 6's deprecation of `baseUrl` — dropped it, since `paths` alone resolves relative to
+  `tsconfig.json` in modern TypeScript.
