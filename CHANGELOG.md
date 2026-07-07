@@ -31,3 +31,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   user raised a NOT NULL violation instead of cascading. `database/schema.sql` is a generated
   reference snapshot; `docs/folder-structure.md`'s originally-planned `database/migrations/`
   mirror was dropped as pure duplication (see `database/README.md`).
+- Phase 5: Authentication — JWT access tokens + hashed, rotating refresh tokens
+  (`app/core/security.py`), registration/login/refresh/logout (`app/services/auth_service.py`,
+  `app/api/v1/auth.py`), Google/GitHub OAuth via authlib (`app/core/oauth.py`, registered on the
+  DI container), the `get_current_user` protected-route dependency (`app/api/deps.py` — a
+  dependency, not a blanket ASGI middleware, so public routes don't need an allowlist), and
+  `GET /users/me` as the first protected endpoint. Verified against a real, disposable
+  Postgres+pgvector instance by driving the entire flow live over HTTP (curl and a permanent
+  `pytest` integration test): register → duplicate-email 409 → login (wrong password 401, correct
+  200) → protected endpoint (401 without token + `WWW-Authenticate: Bearer`, 200 with) → refresh
+  (rotates; reusing the old token is rejected) → logout → refresh-after-logout rejected. That live
+  run caught and fixed two real bugs:
+    1. `passlib`'s bcrypt self-test crashes against `bcrypt>=4.1`'s stricter >72-byte handling
+       (passlib is effectively unmaintained) — switched to calling `bcrypt` directly.
+    2. The global RFC 7807 exception handler (`app/middlewares/error_handlers.py`, Phase 3) dropped
+       `HTTPException.headers`, silently discarding `WWW-Authenticate` on 401s.
