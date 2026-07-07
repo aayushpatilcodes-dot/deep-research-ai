@@ -471,3 +471,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   Also hardened, not a bug: `docker-compose.prod.yml` now drops `backend`'s host port too (only
   `nginx` and `minio`'s console stay reachable directly), matching the existing
   `postgres`/`redis` treatment.
+- Phase 14: Documentation — reconciled the whole `docs/` set against the real, current code rather
+  than the original Phase 1 plan, and wrote the two documents that had only ever existed as
+  forward references. The exit criterion ("a new contributor can go from `git clone` to a working
+  local instance using only the docs") turned out to demand a real audit, not a light pass:
+  `README.md` still read "Phase 1 (Planning) complete. No application code exists yet" — accurate
+  in Phase 1, false for the previous twelve phases — and several sections of `docs/api-design.md`
+  described endpoints/conventions (cursor pagination, an `Idempotency-Key` header, a
+  session-creation-specific rate limit, a full `/reports`/`/agents` surface) that were sketched in
+  the original plan but never actually built, with no annotation saying so.
+  Rewrote `README.md` (accurate status, a real feature list, a `docs/` table including the two new
+  documents below) and `CONTRIBUTING.md` (pointed at the real `docs/installation.md` instead of "full
+  instructions land [here] eventually"; dropped a dangling reference to a `CLAUDE.md` that was never
+  actually part of this repository). Corrected `docs/api-design.md`'s conventions section
+  (pagination/filtering: not built, described as intended-future rather than present; rate
+  limiting: accurately scoped to the two routes that actually have it,
+  `POST /auth/register`/`POST /auth/login`, not a fictional session-creation limit; idempotency:
+  marked not implemented, with the real consequence — a dropped connection can enqueue a duplicate
+  pipeline run today — stated plainly) and its resource-map diagram (now marks unbuilt routes with
+  a dashed style instead of drawing them identically to real ones), and `docs/architecture.md` § 8
+  (the `beat` service has no `beat_schedule` at all — an earlier revision's "e.g. analytics
+  rollups" example described a feature that doesn't exist; Analytics computes everything live,
+  per request). Added `docs/installation.md` (local dev, no Docker required — both a
+  Docker-for-just-the-data-layer path and the fully-native path this project's own authoring
+  environment actually used throughout every phase: `pgserver` for Postgres+pgvector, portable
+  Redis/MinIO binaries) and `docs/roadmap.md` (a plain list of what's real vs. genuinely planned,
+  split from things that are purely speculative).
+  Two real, concrete bugs found by actually trying to follow the new installation guide rather
+  than just writing it from memory:
+    1. **`make install` couldn't run the default configuration.** `Makefile`'s `install-backend`
+       ran `uv pip install -e "./backend[dev]"` — no `local` extra — but
+       `EMBEDDING_PROVIDER=bge` is the default, and local (non-Docker) development runs the Celery
+       worker directly rather than through `docker/worker/Dockerfile`'s own separate `[local]`
+       install. Following the guide's own § 6 with only `[dev]` installed would have crashed the
+       first time the worker imported `sentence_transformers`. Fixed by adding `local` to
+       `install-backend`'s extras.
+    2. **`make migrate`/`make seed` don't work without a running `backend` Docker container** —
+       both run `docker compose exec backend ...`, which has nothing to exec into in either of
+       `docs/installation.md`'s two infrastructure options (the backend always runs natively
+       there). Fixed by documenting the direct commands (`alembic upgrade head`,
+       `python -m app.scripts.seed`, run from `backend/`) instead.
+  ruff/mypy(strict) unaffected (no application code touched this phase) — reconfirmed clean as a
+  quick regression check. No live-infra verification needed for a docs-only phase; instead, every
+  internal markdown link across the changed files was checked to resolve to a real path, and every
+  code fence checked for balance.

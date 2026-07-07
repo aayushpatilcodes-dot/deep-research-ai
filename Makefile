@@ -34,7 +34,12 @@ build: ## Rebuild all images
 install: install-backend install-frontend ## Install backend + frontend dependencies locally
 
 install-backend: ## Install backend (+ai) dependencies into the active Python environment (uv resolves this dependency tree in seconds; pip's resolver has been observed taking minutes on the same graph)
-	uv pip install -e "./backend[dev]"
+	# `local` (sentence-transformers/torch, for BGE embeddings) is included because
+	# EMBEDDING_PROVIDER=bge is the default and native local dev (docs/installation.md)
+	# runs the Celery worker directly, not just through docker/worker/Dockerfile's own
+	# separate install of the same extra — omitting it here left `make install` unable
+	# to actually run the default configuration.
+	uv pip install -e "./backend[dev,local]"
 
 install-frontend: ## Install frontend dependencies
 	cd frontend && npm install

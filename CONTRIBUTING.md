@@ -6,22 +6,8 @@ active before proposing work that depends on a later phase's foundations.
 
 ## Development setup
 
-Full instructions land in `docs/installation.md` (Phase 2/14). Until then, at a high level:
-
-Prerequisites: Docker + Docker Compose, Node.js 20+, Python 3.12+, and
-[uv](https://docs.astral.sh/uv/) (`pip install uv`) — the backend's LangGraph/LangChain
-dependency tree resolves in seconds with `uv` versus minutes (observed hanging in one run) with
-plain `pip`; see [tech-stack.md](docs/tech-stack.md) for the measurement.
-
-Running the agent pipeline (`ai/`) locally needs at least one working LLM provider
-(`AI_PROVIDER` in `.env`): either a real `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`, or
-[Ollama](https://ollama.com) running locally with a model pulled — `ollama pull llama3.2` matches
-`.env.example`'s default `OLLAMA_MODEL`, or pull a smaller/faster one (e.g. `llama3.2:1b`, what
-Phase 7's own live verification used) and override `OLLAMA_MODEL` to match. No API key needed
-either way. The default `EMBEDDING_PROVIDER=bge` needs the backend's `local` extra
-(`uv pip install -e "./backend[dev,local]"`) — pulls in `sentence-transformers`/`torch`, which is
-why only the worker image installs it (see `docker/worker/Dockerfile` vs. the lean
-`docker/backend/Dockerfile`).
+Full instructions: [docs/installation.md](docs/installation.md) (local dev, no Docker required) or
+[docs/deployment.md](docs/deployment.md) (the full stack via Docker Compose). Quick version:
 
 ```bash
 git clone <repo-url>
@@ -29,6 +15,7 @@ cd deep-research-ai
 cp .env.example .env        # fill in required values
 make install                 # backend (+ai) and frontend dependencies, locally
 make up                      # start the full stack via Docker Compose
+make migrate && make seed
 ```
 
 Common tasks are exposed via the `Makefile` — run `make help` for the full list (`make test`,
@@ -59,15 +46,18 @@ Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `perf`.
 
 - Reference the phase/milestone the change belongs to.
 - Include tests for new backend/`ai` logic (`pytest`) and frontend logic (component tests).
-- CI (lint + type-check + test, once Phase 12 lands) must pass before merge.
+- CI (`.github/workflows/ci.yml`: ruff, mypy --strict, pytest, eslint, tsc, vitest, `next build`)
+  must pass before merge.
 - Update `docs/` alongside any change that alters architecture, schema, or API surface — this
-  repository treats stale docs as a bug, not a nitpick.
+  repository treats stale docs as a bug, not a nitpick (see `docs/api-design.md` and
+  `docs/architecture.md`'s Phase 14 revisions for what that audit actually looked like).
 
 ## Code style
 
-- **Python**: type hints on every public function, `ruff` for lint/format, docstrings on modules
-  and non-trivial functions (see the root project instructions in `CLAUDE.md`/agent guidance for
-  the "why, not what" comment philosophy).
+- **Python**: type hints on every public function, `ruff` for lint/format. Comments explain *why*,
+  not *what* — a non-obvious constraint, a workaround for a specific bug, something that would
+  surprise a reader — not a restatement of what well-named code already shows; see any file under
+  `backend/app/` or `ai/` for the convention in practice.
 - **TypeScript**: strict mode, no implicit `any`, `eslint` + `prettier`.
 - No commented-out code, no unused exports, no TODO comments without a linked issue.
 
