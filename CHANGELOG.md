@@ -335,3 +335,75 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   Confirmed fixed by running two real pipeline sessions back to back against one worker process —
   once directly (a throwaway smoke-test session), then again via the real `analytics.spec.ts` run —
   without restarting the worker in between.
+- Phase 12: Testing — the integration/e2e layer and CI enforcement promised in
+  `docs/milestones.md`'s sequencing notes, plus (with explicit sign-off — see that discussion) the
+  real Workspace/Reports UI Phase 12's own exit criterion turned out to require: a genuine
+  Playwright e2e for "the core research flow" needs somewhere in the browser to actually start and
+  watch a session, and `app/(dashboard)/workspace`/`reports` were still Phase 6 placeholders.
+  `GET /projects/{id}/sessions` (`app/api/v1/sessions.py`) — the one missing route; the
+  service/repository method existed since Phase 8. `app/(dashboard)/workspace/page.tsx`: project
+  picker, a query form (`POST /projects/{id}/sessions`), a live agent-progress checklist and
+  streaming trace driven by a new `hooks/use-session-events.ts` (a thin `WebSocket` wrapper around
+  `/ws/sessions/{id}`), and a session history list. `app/(dashboard)/reports/page.tsx`: a session
+  list plus the selected session's report rendered as real markdown (`react-markdown` +
+  `@tailwindcss/typography`, both new dependencies — shadcn/ui-adjacent projects standardize on the
+  same combination). Deliberately scoped down from `docs/ui-wireframes.md` § 5's full 3-pane design
+  (animated node transitions, a dedicated citation/source panel, inline follow-up refinement,
+  multi-format export) — those remain aspirational/future work; what's built is real and
+  functionally complete for the "submit → watch → read" flow, not a mockup. One real, load-bearing
+  UX honesty constraint drove the progress checklist's design: `app/api/ws.py` only ever emits a
+  node_update *after* a node finishes, never on start, so there is no real "currently running"
+  signal to render — the checklist shows "done" (completed at least once — a revision loop can
+  re-complete a node) and flags the most recent completion as "latest" rather than faking a
+  live/active state the backend doesn't actually report.
+  Frontend component tests (`@testing-library/react`, installed since Phase 6 but never actually
+  used until now): `AuthGuard` (redirect-when-unauthenticated/expired-token logic), `Sidebar`
+  (nav rendering, active-route highlighting including nested-route prefix matching), and the new
+  Workspace page's `AgentProgressList` (done/latest/revision-loop-reentry rendering logic) — 15
+  tests across 3 files, zero live infra. Backend unit tests: `backend/tests/test_security.py`, 12
+  tests covering `app/core/security.py`'s JWT/bcrypt/refresh-token logic in isolation (round-trip,
+  tampered signature, wrong-key, expired, wrong-claim-type, bcrypt's 72-byte truncation edge case) —
+  previously only exercised indirectly through `test_auth.py`'s live integration coverage.
+  `frontend/tests/e2e/research-flow.spec.ts`: register → submit a query through the real Workspace
+  UI → watch real node-by-node progress over the real WebSocket → real completion → real rendered
+  report on the Reports page — no API shortcuts, unlike `analytics.spec.ts` (which had no UI to
+  drive before this phase). `.github/workflows/ci.yml`: two jobs (backend: ruff, mypy --strict,
+  pytest; frontend: eslint, tsc, vitest, next build) running the same live-infra-free half of the
+  suite `make test-backend`/`make test-frontend` already ran locally — deliberately *not*
+  provisioning Postgres/Redis/MinIO/Ollama service containers for the opt-in integration tests or
+  the four Playwright specs, the same two-tier split (fast/offline vs. opt-in/live-infra) the suite
+  has used since Phase 8, now made explicit in one place. Verified live: 82 passed/2 skipped
+  (backend+ai/+integration, up from 70 — the 12 new security tests plus the sessions-list endpoint
+  exercised for the first time), 19 vitest tests (up from 8), all 4 Playwright specs green, clean
+  `next build`, ruff/mypy(strict) clean on both `backend/` and `ai/`. No GitHub remote exists yet for
+  this repo (0 commits so far — see `git log`), so `ci.yml` is verified by YAML-parsing it and by
+  having already run its exact command sequence manually against the same dependency set, not by an
+  actual triggered Actions run.
+  Two real bugs, both caught only by actually running things, not by review:
+    1. **Testing Library's auto-cleanup silently never ran.** `vitest.config.ts` doesn't set
+       `test.globals: true`, and `@testing-library/react`'s automatic `afterEach(cleanup)`
+       registration only self-activates when it detects `afterEach` already on `globalThis` — so
+       every `render()` call was leaking its DOM into the next test in the same file. Invisible
+       until this phase because no earlier test file had ever called `render()` more than once;
+       the very first multi-`render()` test file (`sidebar.test.tsx`) immediately hit
+       `getByRole` matching duplicate leftover nav links from an unmounted previous render. Fixed
+       by explicitly registering `afterEach(() => cleanup())` in `vitest.setup.ts`, the documented
+       fallback for exactly this configuration.
+    2. **A transient "socket hang up"/ECONNRESET polling a long-running session**, real but
+       environmental rather than a product defect: `analytics.spec.ts`'s poll loop occasionally lost
+       a single `GET /sessions/{id}` mid-run while the sibling Celery worker process was under
+       sustained real CPU load from local Ollama/BGE inference — reproduced even with the test run
+       in complete isolation (no other spec or task competing for the worker), and the pipeline
+       itself always completed successfully regardless, confirming the run itself was never at
+       fault. Hardened the poll loop to swallow one failed attempt and retry on the next tick rather
+       than fail the whole multi-minute test over a single dropped connection — ordinary resilience
+       for a long-lived polling loop over a real network connection, not a workaround for a logic
+       bug.
+  Also directly observed (not itself a bug): running all 4 Playwright specs together against a
+  single solo-pool Celery worker starves whichever spec's task gets queued behind another spec's
+  still-in-flight ~2-4 minute pipeline run, producing failures that look like product bugs (a 60s
+  "first live update" budget expiring because the task hadn't even started yet) but are purely
+  queueing artifacts of one worker process serving multiple heavy tests back to back. Each spec is
+  verified individually for this reason; this is a test-execution/infra constraint of a single local
+  dev machine, not something `research-flow.spec.ts`/`analytics.spec.ts` need to work around
+  themselves.
