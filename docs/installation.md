@@ -113,7 +113,13 @@ python -m app.scripts.seed   # populates the `agents` reference table — requir
 
 ## 6. Run the app
 
-Four processes, each in its own terminal:
+**Windows shortcut:** once steps 1-5 above have been done at least once (dependencies installed,
+`.env` configured, migrations applied), `.\run.ps1` from the repo root starts everything —
+Postgres (via `pgserver`), Redis, MinIO, the backend, the Celery worker, and the frontend, each in
+its own window — waits for the backend health check, and opens the browser automatically.
+`.\stop.ps1` tears it all down again, gracefully (a real `pg_ctl stop`, not a force-kill, to avoid
+Postgres crash-recovery on the next start). Skip straight to
+[step 7](#7-verify-it-works) after running it. Otherwise, four processes, each in its own terminal:
 
 ```bash
 cd backend && uvicorn app.main:app --reload                                    # API :8000

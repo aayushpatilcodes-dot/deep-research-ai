@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] - 2026-07-07
 
 ### Added
 - Phase 1: project planning documents (architecture, tech stack, database schema, API design,
@@ -515,3 +515,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   quick regression check. No live-infra verification needed for a docs-only phase; instead, every
   internal markdown link across the changed files was checked to resolve to a real path, and every
   code fence checked for balance.
+- Phase 15: GitHub polishing — the final phase: making the repository front page read as a
+  finished, credible open-source project, plus the real git history this repo never had. The
+  project had been built and verified across 14 phases entirely inside a single uncommitted working
+  tree (0 commits, per `git log`, as flagged as far back as Phase 12's CI notes) — this phase adds
+  `run.ps1`/`stop.ps1` (a one-command native Windows dev stack: Postgres via `pgserver`, Redis,
+  MinIO, backend, Celery worker, and frontend, each in its own window, with a health-check poll and
+  auto-opened browser) and `scripts/start_postgres.py`/`stop_postgres.py`, then reconstructs 15
+  commits — one per phase — each scoped to that phase's own files and messaged from this
+  changelog's own account of what shipped, landing with today's real timestamp rather than
+  fabricated historical dates. `.github/ISSUE_TEMPLATE/` (bug report, feature request) and
+  `.github/PULL_REQUEST_TEMPLATE.md`; `README.md` gained a banner, a real CI/license/coverage badge
+  row, and a screenshots section wired to `assets/screenshots/`; `assets/banner.svg` and
+  `assets/screenshots/README.md` (the exact expected filenames, populated by hand from the running
+  app rather than fabricated). Tagged as `v1.0.0` — the first release.
+  Two real bugs, caught the same way every other phase's bugs were — by actually running things,
+  not by reading them:
+    1. **`run.ps1`'s own development surfaced four PowerShell/Windows environment bugs** before it
+       was reliable enough to ship: a `-ArgumentList @(...)` array literal silently splits a
+       multi-line command string built with a trailing `+` into extra array elements instead of
+       concatenating it, desyncing everything parsed afterward; Windows PowerShell 5.1 reads
+       UTF-8-without-BOM `.ps1` files via the system ANSI codepage, corrupting em-dashes and other
+       multi-byte characters (fixed by keeping both scripts pure ASCII); a force-killed Postgres
+       needs full crash recovery (WAL replay, a 30+ second fsync, plus Windows Defender routinely
+       holding a fresh log file locked for 30 seconds) that blows past `pgserver`'s own hardcoded
+       10-second start timeout, fixed by a real graceful `pg_ctl -m fast -w stop` in
+       `stop_postgres.py`, plus killing Postgres's Windows worker sub-processes
+       (`--forkaux`/`--forkbgworker`/etc.) as a full process tree rather than just the main
+       postmaster PID, which otherwise survive as orphans holding the data directory lock; and
+       `Invoke-WebRequest` against `localhost` intermittently failed where the identical request
+       against `127.0.0.1` always succeeded, fixed by using `127.0.0.1` explicitly in both
+       health-check loops.
+    2. **`fakeredis` — used by `tests/integration/test_analytics.py` and
+       `test_research_pipeline.py` since Phase 8 — was never declared in `backend/pyproject.toml`'s
+       `dev` extra**, caught only now, running a coverage pass against a freshly-`uv`-synced
+       virtualenv rather than the long-lived one every earlier phase's verification happened to
+       reuse: both files failed to even import (`ModuleNotFoundError`), which would have made
+       `pytest`'s collection step itself fail on any clean clone. Added `fakeredis>=2.31,<3.0` to
+       `dev`; confirmed fixed by a clean `uv pip install -e ".[dev,local]"` followed by a full
+       `pytest --cov` run: 71 passed / 13 skipped (the skips are the integration tests whose own
+       `skipif` guards correctly detect no live Postgres/Redis/MinIO/Ollama is running in this
+       pass), 65% backend line coverage — the honest offline-unit-test number, not inflated by the
+       live-infra-only paths the opt-in integration/e2e suites cover instead.

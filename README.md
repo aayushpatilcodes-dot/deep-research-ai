@@ -1,18 +1,34 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="DeepResearch AI" width="100%">
+</p>
+
 # DeepResearch AI
 
 > Multi-agent AI research system: ask a question, watch a team of specialized agents plan,
 > search, verify, write, and cite a report — backed by a fully local-capable, swappable AI stack.
 
-[![CI](https://img.shields.io/badge/CI-configured_(GitHub_Actions)-blue)]()
-[![License](https://img.shields.io/badge/license-MIT-blue)]()
-[![Status](https://img.shields.io/badge/status-Phase%2014%20%2F%2015%20%E2%80%94%20documentation-yellow)]()
+[![CI](https://github.com/OWNER/deep-research-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/deep-research-ai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Backend coverage](https://img.shields.io/badge/backend%20coverage-65%25-yellow)]()
+[![Release](https://img.shields.io/badge/release-v1.0.0-informational)](https://github.com/OWNER/deep-research-ai/releases/tag/v1.0.0)
 
-> **Status:** Phases 1–13 complete — the full product works end to end: register, create a
+> **Status:** All 15 build phases complete. The full product works end to end: register, create a
 > project, submit a research query, watch a real 10-agent LangGraph pipeline run live, and read
-> the generated, cited report. Phase 14 (this one) is bringing the documentation set up to date
-> with what's actually built; Phase 15 (GitHub polishing) is next. See
-> [milestones.md](docs/milestones.md) for the full plan and [CHANGELOG.md](CHANGELOG.md) for what
-> shipped in each phase, including every real bug caught along the way.
+> the generated, cited report — deployable via Docker Compose or run natively with a single script.
+> See [milestones.md](docs/milestones.md) for the full plan and [CHANGELOG.md](CHANGELOG.md) for
+> what shipped in each phase, including every real bug caught along the way.
+
+## Screenshots
+
+| Workspace (live agent progress) | Analytics dashboard |
+|---|---|
+| ![Workspace](assets/screenshots/01-workspace.png) | ![Analytics](assets/screenshots/03-analytics.png) |
+
+| Finished, cited report | Knowledge Base |
+|---|---|
+| ![Report](assets/screenshots/02-report.png) | ![Knowledge Base](assets/screenshots/04-knowledge-base.png) |
+
+See it end to end: [assets/screenshots/demo.gif](assets/screenshots/demo.gif)
 
 ## What this is
 
@@ -49,8 +65,11 @@ every agent's input/output persisted and inspectable, not just the final answer.
   in-app Analytics Dashboard, which is product-level data, not infra metrics — see
   [architecture.md § 8](docs/architecture.md#8-deployment-topology-docker-compose-services).
 - **Tested, not just built** — 82+ backend/AI tests, frontend component + e2e tests (Playwright,
-  including a full live pipeline run through the real browser UI), CI on every push. See
-  [CHANGELOG.md](CHANGELOG.md) for the real bugs each phase's live verification actually caught.
+  including a full live pipeline run through the real browser UI), CI on every push. The 65%
+  backend coverage badge is the offline unit-test subset (`pytest --cov`, no live infra); the
+  integration/e2e suites that exercise the rest run opt-in against real Postgres/Redis/MinIO/Ollama
+  — see [CHANGELOG.md](CHANGELOG.md) for the real bugs each phase's live verification actually
+  caught.
 
 ## Agent pipeline
 
